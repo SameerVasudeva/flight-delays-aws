@@ -1,12 +1,7 @@
-# AWS Glue Spark job: clean_flights
-# Glue 6.0, 2 x G.1X workers, IAM role: LabRole
-# Reads raw BTS CSVs from S3, cleans them, and writes Parquet
-# partitioned by Year and Month.
-
 from pyspark.sql import SparkSession, functions as F
 
 spark = SparkSession.builder.getOrCreate()
-BUCKET = "s3://mis467-flights-ab-sv"   # change to your bucket name
+BUCKET = "s3://mis467-flights-ab-sv"
 
 # 1. Read raw CSVs (all 12 months)
 raw = (spark.read
@@ -16,10 +11,10 @@ raw = (spark.read
 print("RAW ROWS:", raw.count())
 
 # 2. Keep only the columns we need
-cols = ["Year", "Month", "DayofMonth", "DayOfWeek", "FlightDate", "Reporting_Airline",
-        "Origin", "Dest", "CRSDepTime", "DepDelay", "DepDel15", "ArrDelay", "ArrDel15",
-        "Cancelled", "Diverted", "CancellationCode", "Distance",
-        "CarrierDelay", "WeatherDelay", "NASDelay", "SecurityDelay", "LateAircraftDelay"]
+cols = ["Year","Month","DayofMonth","DayOfWeek","FlightDate","Reporting_Airline",
+        "Origin","Dest","CRSDepTime","DepDelay","DepDel15","ArrDelay","ArrDel15",
+        "Cancelled","Diverted","CancellationCode","Distance",
+        "CarrierDelay","WeatherDelay","NASDelay","SecurityDelay","LateAircraftDelay"]
 df = raw.select(*cols)
 
 # 3. Flight status: keep cancelled and diverted separate from completed flights
@@ -33,13 +28,17 @@ before = df.count()
 df = df.filter(~((F.col("status") == "completed") & F.col("ArrDelay").isNull()))
 print("DROPPED BAD COMPLETED ROWS:", before - df.count())
 
-# 5. Cause fields are only filled when the flight ARRIVES 15+ min late.
-#    For completed flights, a blank means no delay to explain, so set it to 0.
-#    (Planned refinement: only fill zeros when ArrDel15 = 0.)
-causes = ["CarrierDelay", "WeatherDelay", "NASDelay", "SecurityDelay", "LateAircraftDelay"]
+# 5. Cause fields are only filled when a flight ARRIVES 15+ min late.
+#    On-time completed flights (ArrDel15 = 0): blank means nothing to explain, so set to 0.
+#    Late completed flights (ArrDel15 = 1) with blank causes: leave blank and flag them.
+causes = ["CarrierDelay","WeatherDelay","NASDelay","SecurityDelay","LateAircraftDelay"]
 for c in causes:
-    df = df.withColumn(c, F.when((F.col("status") == "completed") & F.col(c).isNull(), 0)
+    df = df.withColumn(c, F.when((F.col("status") == "completed") & (F.col("ArrDel15") == 0) & F.col(c).isNull(), 0)
                            .otherwise(F.col(c)))
+
+df = df.withColumn("missing_cause",
+        (F.col("status") == "completed") & (F.col("ArrDel15") == 1) & F.col("CarrierDelay").isNull())
+print("LATE FLIGHTS MISSING CAUSES:", df.filter("missing_cause").count())
 
 # 6. Extra columns for analysis
 df = (df.withColumn("dep_hour", (F.col("CRSDepTime") / 100).cast("int"))
